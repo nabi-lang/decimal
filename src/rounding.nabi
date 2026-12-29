@@ -1,0 +1,76 @@
+//! `Rounding`, and the one place that rounds a quotient.
+
+/// Which neighbour takes the place of a number that lies between two:
+/// the last argument of `div`, `round` and `round_to`. No operation
+/// rounds without naming one.
+///
+/// ```nabi
+/// use decimal::Rounding;
+///
+/// let of = |r: Rounding| [dec"-2.5", dec"-1.4", dec"1.4", dec"1.5", dec"2.5"].iter().map(|x| x.round(0, r)).collect::<List<Decimal>>();
+/// assert(f"{of(Rounding::HalfEven):?}" == "[-2, -1, 1, 2, 2]");
+/// assert(f"{of(Rounding::HalfUp):?}" == "[-3, -1, 1, 2, 3]");
+/// assert(f"{of(Rounding::HalfDown):?}" == "[-2, -1, 1, 1, 2]");
+/// assert(f"{of(Rounding::Up):?}" == "[-3, -2, 2, 2, 3]");
+/// assert(f"{of(Rounding::Down):?}" == "[-2, -1, 1, 1, 2]");
+/// assert(f"{of(Rounding::Ceil):?}" == "[-2, -1, 2, 2, 3]");
+/// assert(f"{of(Rounding::Floor):?}" == "[-3, -2, 1, 1, 2]");
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Rounding {
+    /// The nearest; a tie goes to the even digit. Banker's rounding:
+    /// over many ties the errors cancel.
+    HalfEven,
+    /// The nearest; a tie goes away from zero. What most tax and price
+    /// rules mean by rounding.
+    HalfUp,
+    /// The nearest; a tie goes toward zero.
+    HalfDown,
+    /// Away from zero.
+    Up,
+    /// Toward zero: the digits are cut off.
+    Down,
+    /// Toward positive infinity.
+    Ceil,
+    /// Toward negative infinity.
+    Floor,
+}
+
+impl Rounding {
+    /// Whether a magnitude cut to a whole number goes up by one. `neg`:
+    /// the number is below zero; `half`: how the part cut off, never
+    /// zero, compares with a half; `odd`: the whole number is odd.
+    const fn away(self, neg: bool, half: Ordering, odd: bool) -> bool {
+        let tie = half.is_eq();
+        match self {
+            Rounding::Up => true,
+            Rounding::Down => false,
+            Rounding::Ceil => !neg,
+            Rounding::Floor => neg,
+            Rounding::HalfUp => tie || half.is_gt(),
+            Rounding::HalfDown => half.is_gt(),
+            Rounding::HalfEven => half.is_gt() || tie && odd,
+        }
+    }
+}
+
+/// `num` / `den` to a whole number, `den` not 0.
+pub(pkg) fn quotient(num: int, den: int, r: Rounding) -> int {
+    let (q, rest) = num.div_rem(den);
+    if rest.is_zero() { return q; }
+    let neg = num.is_negative() != den.is_negative();
+    let half = (rest.abs() << 1).cmp(den.abs());
+    if !r.away(neg, half, q.bit(0)) { return q; }
+    if neg { q - int::from(1i64) } else { q + int::from(1i64) }
+}
+
+/// As `quotient`; `none` when it does not fit.
+pub(pkg) const fn quotient64(num: i64, den: i64, r: Rounding) -> i64 | none {
+    let q = num.checked_div(den)?;
+    let rest = (num % den).unsigned_abs();
+    if rest == 0 { return q; }
+    let neg = (num < 0) != (den < 0);
+    // `rest` against what is left of `den`: twice it may not fit.
+    if !r.away(neg, rest.cmp(den.unsigned_abs() - rest), q % 2 != 0) { return q; }
+    if neg { q - 1 } else { q + 1 }
+}

@@ -1,0 +1,167 @@
+//! Reading text: at run time, and the `dec".."` literal's digits when
+//! the program is compiled.
+
+use pkg::number::too_long;
+use pkg::tens::shifted;
+use pkg::{Decimal, DecimalError, MAX_DIGITS};
+
+/// The largest exponent `parse` takes, either sign. The nine bytes
+/// `1e9999999` would otherwise stand for megabytes of zeros.
+pub const MAX_EXPONENT: u32 = 9_999;
+
+/// The parts of a text.
+struct Scan {
+    neg: bool;
+    /// The value of the digits while there are at most 18.
+    n: i64;
+    /// How many digits there are from the first that is not 0.
+    count: usize;
+    /// Where the digits stand, the point among them.
+    from: usize;
+    to: usize;
+    /// Digits after the point.
+    frac: usize;
+    exp: i64;
+}
+
+const fn bad(text: str, at: usize, why: str) -> DecimalError {
+    // A long text would hide what is wrong with it.
+    let shown = if text.len() > 60 && text.is_char_boundary(60) { text[0:60] + ".." } else { text };
+    DecimalError::Syntax { text: shown, at: at, why: why }
+}
+
+const fn scan(s: str) throws (DecimalError) -> Scan {
+    let b = s.as_bytes();
+    let len = b.len();
+    if len == 0 { throw bad(s, 0, "it is empty: write digits, like `12.50`"); }
+    let neg = b[0] == b'-';
+    let i = if neg || b[0] == b'+' { 1usize } else { 0usize };
+    let from = i;
+    let n = 0i64;
+    let count = 0usize;
+    let point = len;
+    while i < len {
+        let c = b[i];
+        if c >= b'0' && c <= b'9' {
+            if count > 0 || c != b'0' {
+                count += 1;
+                if count <= 18 { n = n * 10 + (c - b'0') as i64; }
+            }
+        } else if c == b'.' && point == len {
+            point = i;
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    let to = i;
+    let dots = if point < len { 1usize } else { 0usize };
+    if to - from == dots || i < len && b[i] != b'e' && b[i] != b'E' { throw unexpected(s, i, to - from > dots); }
+    let exp = 0i64;
+    if i < len {
+        i += 1;
+        let minus = i < len && b[i] == b'-';
+        if minus || i < len && b[i] == b'+' { i += 1; }
+        if i == len { throw bad(s, i, "the exponent has no digits: write it like `1.5e3`, or leave the `e` out"); }
+        while i < len {
+            let c = b[i];
+            if c < b'0' || c > b'9' { throw bad(s, i, f"the exponent has something else than digits at byte {i}: write it like `1.5e-3`"); }
+            if exp <= MAX_EXPONENT as i64 { exp = exp * 10 + (c - b'0') as i64; }
+            i += 1;
+        }
+        if exp > MAX_EXPONENT as i64 {
+            throw DecimalError::Limit { why: f"the exponent is past {MAX_EXPONENT}: write the digits out if the number is meant" };
+        }
+        if minus { exp = -exp; }
+    }
+    Scan { neg: neg, n: n, count: count, from: from, to: to, frac: if dots == 1 { to - point - 1 } else { 0 }, exp: exp }
+}
+
+/// The error for what stands at `i` where a digit should; `digits`: some
+/// came before it.
+const fn unexpected(s: str, i: usize, digits: bool) -> DecimalError {
+    let b = s.as_bytes();
+    if i >= b.len() { return bad(s, i, "it has no digits: write at least one, like `0.5`"); }
+    let c = b[i];
+    if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' {
+        return bad(s, i, f"a space at byte {i}: take it out, or call `trim()` on the text first");
+    }
+    if digits && c == b',' {
+        return bad(s, i, f"`,` at byte {i}: write the digits without grouping and `.` before the decimals, like `1250.50`");
+    }
+    if digits && c == b'.' { return bad(s, i, f"a second `.` at byte {i}: write one, before the decimals"); }
+    if digits && c == b'_' { return bad(s, i, f"`_` at byte {i}: write the digits without grouping"); }
+    if !digits && (c | 32 == b'n' || c | 32 == b'i') {
+        return bad(s, i, "a Decimal is a finite number: use `Decimal | none` where there may be none");
+    }
+    bad(s, i, f"no digit at byte {i}: write a sign at most, digits, `.` and digits, like `-12.50`")
+}
+
+impl Decimal {
+    /// Read `-12.50`: a sign, digits with at most one `.`, an exponent.
+    /// The digits after the point are kept, zeros too; an exponent moves
+    /// the point (`1.5e-3` is `0.0015`, `1.5e3` is `1500`) and is at most
+    /// `MAX_EXPONENT`. Spaces, grouping, NaN and infinities are errors.
+    ///
+    /// ```nabi
+    /// assert((try! Decimal::parse("-12.50")).to_str() == "-12.50");
+    /// assert((try! Decimal::parse("1.5e-3")).to_str() == "0.0015");
+    /// try Decimal::parse("12.50 ") catch e {
+    ///     assert(f"{e}" == "bad decimal `12.50 `: a space at byte 5: take it out, or call `trim()` on the text first");
+    ///     dec"0"
+    /// };
+    /// assert((try? Decimal::parse("1e999999999")) is none);
+    /// ```
+    pub fn parse(s: str) throws (DecimalError) -> Decimal {
+        let p = try scan(s);
+        let scale = p.frac as i64 - p.exp;
+        let n = if p.count <= 18 { int::from(p.n) } else {
+            if p.count > MAX_DIGITS { throw too_long(); }
+            let text = if p.frac == 0 { s[p.from:p.to] } else {
+                let point = p.to - p.frac - 1;
+                s[p.from:point] + s[point + 1:p.to]
+            };
+            text = text.trim_end_matches(".");
+            try text.parse::<int>() catch _ { throw bad(s, p.from, "no digits"); }
+        };
+        if p.neg { n = -n; }
+        if scale > MAX_DIGITS as i64 { throw too_long(); }
+        if scale >= 0 { return Decimal { n: n, scale: scale as u32 }; }
+        if p.count as i64 - scale > MAX_DIGITS as i64 { throw too_long(); }
+        Decimal { n: shifted(n, (-scale) as u32), scale: 0 }
+    }
+}
+
+/// `"19.90".parse::<Decimal>()`: as `Decimal::parse`.
+///
+/// ```nabi
+/// let x: Decimal = try! "19.90".parse();
+/// assert(x == dec"19.9");
+/// ```
+impl FromStr for Decimal {
+    type Err = DecimalError;
+    fn from_str(s: str) throws (DecimalError) -> Decimal { try Decimal::parse(s) }
+}
+
+/// `parse` for a literal, where a bad text is a panic, so an error of the
+/// compiler. `int` has no product at compile time: `u128` has.
+pub(pkg) const fn literal(s: str) -> Decimal {
+    let p = try scan(s) catch e { panic(e.message()) };
+    let n: int = p.n.into();
+    let scale = p.frac as i64 - p.exp;
+    if scale > MAX_DIGITS as i64 { panic(too_long().message()); }
+    if p.count > 18 || scale < 0 && p.count > 0 {
+        let zeros = if scale < 0 { (-scale) as usize } else { 0 };
+        if p.count + zeros > 38 {
+            panic(f"a `dec` literal has at most 38 digits, this one {p.count + zeros}: read it with `Decimal::parse`");
+        }
+        let v = 0u128;
+        let b = s.as_bytes();
+        for i in p.from..p.to {
+            if b[i] != b'.' { v = v * 10 + (b[i] - b'0') as u128; }
+        }
+        for _ in 0..zeros { v = v * 10; }
+        n = v.into();
+    }
+    Decimal { n: if p.neg { -n } else { n }, scale: if scale < 0 { 0 } else { scale as u32 } }
+}

@@ -1,0 +1,43 @@
+//! Powers of ten.
+
+/// 10^0 to 10^18, every one that an `i64` holds.
+pub(pkg) const TENS: [i64; 19] = [
+    1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000,
+    10_000_000_000, 100_000_000_000, 1_000_000_000_000, 10_000_000_000_000, 100_000_000_000_000,
+    1_000_000_000_000_000, 10_000_000_000_000_000, 100_000_000_000_000_000, 1_000_000_000_000_000_000,
+];
+
+/// log10(2).
+const LOG10_2: f64 = 0.30102999566398120;
+
+/// 10^k.
+pub(pkg) fn ten(k: u32) -> int {
+    if k < 19 { return int::from(TENS[k as usize]); }
+    int::from(10i64).pow(k)
+}
+
+/// `n` * 10^k.
+pub(pkg) fn shifted(n: int, k: u32) -> int {
+    if k == 0 { n } else { n * ten(k) }
+}
+
+/// `n` * 10^k if it fits.
+#[inline]
+pub(pkg) const fn scaled(n: i64, k: u32) -> i64 | none { if k < 19 { n.checked_mul(TENS[k as usize]) } else { none } }
+
+/// The decimal digits of `n`, 1 for 0.
+pub(pkg) fn digits(n: int) -> usize {
+    if let v: i64 = n.to_i64() {
+        let m = v.unsigned_abs();
+        let d = 1usize;
+        while d < 19 && m >= TENS[d] as u64 { d += 1; }
+        return d;
+    }
+    // 2^(b-1) <= n < 2^b: the count is one of two.
+    let low = ((n.bit_length() - 1) as f64 * LOG10_2) as u32;
+    let d = low as usize;
+    let m = n.abs();
+    // The product above is off by less than 1 either way.
+    if d > 0 && m < ten(low) { return d; }
+    if m < ten(low + 1) { d + 1 } else { d + 2 }
+}

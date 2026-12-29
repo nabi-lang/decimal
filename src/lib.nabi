@@ -1,0 +1,36 @@
+//! Exact decimal numbers for money, prices, rates and database numerics.
+//! A `Decimal` is a whole number of any size and a scale, the count of
+//! digits after the point: `19.90` is 1990 at scale 2, and prints as
+//! `19.90`.
+//!
+//! `+`, `-` and `*` are exact. What cannot be exact names its rounding:
+//! `div(rhs, places, r)` and `round(places, r)` take a `Rounding`, and
+//! there is no `/`. `dec"19.90"` is a literal, checked when the program
+//! is compiled.
+//!
+//! ```nabi
+//! use decimal::{Decimal, Rounding};
+//!
+//! let net = dec"19.90" * 3;
+//! let vat = (net * dec"0.19").round(2, Rounding::HalfUp);
+//! assert(f"{net} + {vat} = {net + vat}" == "59.70 + 11.34 = 71.04");
+//! assert(f"{dec"100.00".split(3):?}" == "[33.34, 33.33, 33.33]");
+//! ```
+
+pub mod literal;
+
+mod convert;
+mod error;
+mod format;
+mod number;
+mod ops;
+mod parse;
+mod rounding;
+#[cfg(feature = "json")]
+mod serial;
+mod tens;
+
+pub use error::DecimalError;
+pub use number::{Decimal, MAX_DIGITS};
+pub use parse::MAX_EXPONENT;
+pub use rounding::Rounding;

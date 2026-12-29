@@ -1,0 +1,404 @@
+//! `Decimal`: what it is made of, rounding, division, sharing.
+
+use pkg::rounding::{quotient, quotient64};
+use pkg::tens::{TENS, digits, scaled, shifted, ten};
+use pkg::{DecimalError, Rounding};
+
+/// The most digits a `Decimal` has, and the most after the point.
+/// PostgreSQL's `numeric` has 147,455 at most. An operator whose result
+/// has more panics, as an `i64` one does past its range; the `checked_`
+/// methods give `none`.
+pub const MAX_DIGITS: usize = 200_000;
+pub(pkg) const MAX: u32 = 200_000;
+
+/// Every number of this many bits or fewer has at most `MAX_DIGITS`
+/// digits; one bit more may be one too many.
+const SAFE_BITS: u64 = 664_385;
+
+/// An exact decimal number of any size: a whole number, the coefficient,
+/// and a scale, the count of digits after the point. The scale stays as
+/// it was written, `1.50` prints as `1.50`, and does not matter to `==`,
+/// `<` or a hash: `1.50` equals `1.5`.
+///
+/// A `Decimal` is a plain value: copied, never changed, shared by
+/// threads. There is no NaN, no infinity and no negative zero.
+///
+/// ```nabi
+/// use decimal::Decimal;
+///
+/// let x = try! Decimal::parse("1.50");
+/// assert(x.coefficient() == 150 && x.scale() == 2);
+/// assert(x == dec"1.5" && x.to_str() == "1.50" && x.normalize().to_str() == "1.5");
+/// assert(f"{x + dec"0.125"} {x - 2} {x * x} {-x}" == "1.625 -0.50 2.2500 -1.50");
+/// ```
+#[derive(Clone, Copy)]
+pub struct Decimal {
+    pub(pkg) n: int;
+    pub(pkg) scale: u32;
+}
+
+/// Whether `n` has at most `MAX_DIGITS` digits.
+fn fits(n: int) -> bool {
+    if n.to_i64() is i64 { return true; }
+    let bits = n.bit_length();
+    bits <= SAFE_BITS || bits == SAFE_BITS + 1 && n.abs() < ten(MAX)
+}
+
+/// `n` / 10^`scale`, `none` past the limits.
+pub(pkg) fn checked(n: int, scale: u32) -> Decimal | none {
+    if scale <= MAX && fits(n) { Decimal { n: n, scale: scale } } else { none }
+}
+
+#[track_caller]
+#[inline(never)]
+pub(pkg) fn overflow(what: str) -> ! {
+    panic(f"Decimal::{what}: the result has more than {MAX_DIGITS} digits; round the operands first")
+}
+
+fn whole(x: Decimal | i64) -> Decimal {
+    match x {
+        d: Decimal => d,
+        n: i64 => Decimal { n: n.into(), scale: 0 },
+    }
+}
+
+#[track_caller]
+#[inline(never)]
+fn by_zero(what: str) -> ! { panic(f"Decimal::{what}: division by zero") }
+
+impl Decimal {
+    /// 0, with no digits after the point.
+    pub const ZERO: Decimal = Decimal { n: 0, scale: 0 };
+
+    /// 1, with no digits after the point.
+    pub const ONE: Decimal = Decimal { n: 1, scale: 0 };
+
+    /// `coefficient` / 10^`scale`. Panics past `MAX_DIGITS` in either.
+    ///
+    /// ```nabi
+    /// assert(Decimal::new(1990, 2) == dec"19.90");
+    /// assert(Decimal::new(-5, 3).to_str() == "-0.005");
+    /// ```
+    #[track_caller]
+    pub fn new(coefficient: int, scale: u32) -> Decimal { checked(coefficient, scale) ?? overflow("new") }
+
+    /// All the digits as one whole number: 1990 for `19.90`.
+    ///
+    /// ```nabi
+    /// assert(dec"-0.050".coefficient() == -50);
+    /// ```
+    pub const fn coefficient(self) -> int { self.n }
+
+    /// How many digits stand after the point.
+    ///
+    /// ```nabi
+    /// assert(dec"19.90".scale() == 2 && dec"1e3".scale() == 0);
+    /// ```
+    pub const fn scale(self) -> u32 { self.scale }
+
+    /// How many digits the coefficient has, 1 for zero. A value fits a
+    /// `numeric(p, s)` column when `x.rescale(s)` does not throw and its
+    /// `precision()` is at most `p`.
+    ///
+    /// ```nabi
+    /// assert(dec"19.90".precision() == 4 && dec"0.05".precision() == 1);
+    /// ```
+    pub fn precision(self) -> usize { digits(self.n) }
+
+    /// `true` for 0, whatever its scale.
+    ///
+    /// ```nabi
+    /// assert(dec"0.00".is_zero() && !dec"0.01".is_zero());
+    /// ```
+    pub const fn is_zero(self) -> bool { self.n.is_zero() }
+
+    /// `true` below 0.
+    ///
+    /// ```nabi
+    /// assert(dec"-0.01".is_negative() && !dec"-0.00".is_negative());
+    /// ```
+    pub const fn is_negative(self) -> bool { self.n.is_negative() }
+
+    /// `true` above 0.
+    ///
+    /// ```nabi
+    /// assert(dec"0.01".is_positive() && !dec"0".is_positive());
+    /// ```
+    pub const fn is_positive(self) -> bool { self.n.is_positive() }
+
+    /// `true` when every digit after the point is 0.
+    ///
+    /// ```nabi
+    /// assert(dec"3.00".is_whole() && !dec"3.01".is_whole());
+    /// ```
+    pub const fn is_whole(self) -> bool { self.scale == 0 || self.normalize().scale == 0 }
+
+    /// The magnitude.
+    ///
+    /// ```nabi
+    /// assert(dec"-1.50".abs().to_str() == "1.50");
+    /// ```
+    pub const fn abs(self) -> Decimal { Decimal { n: self.n.abs(), scale: self.scale } }
+
+    /// The same number with no zeros at the end of its decimals.
+    ///
+    /// ```nabi
+    /// assert(dec"1.500".normalize().to_str() == "1.5");
+    /// assert(dec"100.00".normalize().to_str() == "100");
+    /// ```
+    pub const fn normalize(self) -> Decimal {
+        let (n, s) = (self.n, self.scale);
+        if s == 0 || n.bit(0) { return self; }
+        if let v: i64 = n.to_i64() {
+            if v == 0 { return Decimal::ZERO; }
+            while s > 0 && v % 10 == 0 {
+                v /= 10;
+                s -= 1;
+            }
+            return Decimal { n: v.into(), scale: s };
+        }
+        // A closure, for a `const fn` may only name others: a set of
+        // literals hashes them when the program is compiled, and a
+        // literal does not get here.
+        let strip = |d: Decimal| stripped(d);
+        strip(self)
+    }
+
+    /// The nearest number with exactly `places` digits after the point,
+    /// by `r`. A shorter number gets zeros.
+    ///
+    /// ```nabi
+    /// use decimal::Rounding;
+    ///
+    /// assert(dec"2.345".round(2, Rounding::HalfEven).to_str() == "2.34");
+    /// assert(dec"2.345".round(2, Rounding::HalfUp).to_str() == "2.35");
+    /// assert(dec"-2.341".round(2, Rounding::Floor).to_str() == "-2.35");
+    /// assert(dec"7".round(2, Rounding::Down).to_str() == "7.00");
+    /// ```
+    #[track_caller]
+    pub fn round(self, places: u32, r: Rounding) -> Decimal {
+        if places >= self.scale {
+            let n = shifted_within(self.n, places - self.scale) ?? overflow("round");
+            return checked(n, places) ?? overflow("round");
+        }
+        let cut = self.scale - places;
+        if let v: i64 = self.n.to_i64() {
+            if cut < 19 {
+                if let q: i64 = quotient64(v, TENS[cut as usize], r) { return Decimal { n: q.into(), scale: places }; }
+            }
+        }
+        Decimal { n: quotient(self.n, ten(cut), r), scale: places }
+    }
+
+    /// The nearest multiple of `step`, by `r`, at the scale of `step`:
+    /// prices in steps of 0.05, amounts in thousands. Panics when `step`
+    /// is not positive.
+    ///
+    /// ```nabi
+    /// use decimal::Rounding;
+    ///
+    /// assert(dec"7.33".round_to(dec"0.05", Rounding::HalfUp).to_str() == "7.35");
+    /// assert(dec"12499.90".round_to(dec"1000", Rounding::HalfUp).to_str() == "12000");
+    /// ```
+    #[track_caller]
+    pub fn round_to(self, step: Decimal, r: Rounding) -> Decimal {
+        if !step.is_positive() { panic("Decimal::round_to: the step is not positive; pass one like `dec\"0.05\"`"); }
+        let (a, b, _) = aligned(self, step);
+        checked(quotient(a, b, r) * step.n, step.scale) ?? overflow("round_to")
+    }
+
+    /// The same number with exactly `places` digits after the point.
+    /// Throws when that would drop a digit that is not 0; `round` says
+    /// how to drop it.
+    ///
+    /// ```nabi
+    /// assert((try! dec"1.5".rescale(3)).to_str() == "1.500");
+    /// assert((try! dec"1.500".rescale(1)).to_str() == "1.5");
+    /// try dec"1.505".rescale(2) catch e {
+    ///     assert(f"{e}" == "1.505 has no exact form with 2 digits after the point: use `round(2, Rounding::..)`");
+    ///     dec"0"
+    /// };
+    /// ```
+    pub fn rescale(self, places: u32) throws (DecimalError) -> Decimal {
+        if places >= self.scale {
+            let n = shifted_within(self.n, places - self.scale) ?? { throw too_long(); };
+            return checked(n, places) ?? { throw too_long(); };
+        }
+        let (q, r) = self.n.div_rem(ten(self.scale - places));
+        if !r.is_zero() {
+            throw DecimalError::Inexact { why: f"{self.short()} has no exact form with {places} digits after the point: use `round({places}, Rounding::..)`" };
+        }
+        Decimal { n: q, scale: places }
+    }
+
+    /// `self` / `rhs` with exactly `places` digits after the point, the
+    /// true quotient rounded once by `r`. Panics when `rhs` is 0.
+    ///
+    /// ```nabi
+    /// use decimal::Rounding;
+    ///
+    /// assert(dec"10".div(3, 4, Rounding::HalfEven).to_str() == "3.3333");
+    /// assert(dec"0.01".div(dec"0.03", 2, Rounding::Up).to_str() == "0.34");
+    /// ```
+    #[track_caller]
+    pub fn div(self, rhs: Decimal | i64, places: u32, r: Rounding) -> Decimal {
+        let rhs = whole(rhs);
+        if rhs.is_zero() { by_zero("div"); }
+        self.checked_div(rhs, places, r) ?? overflow("div")
+    }
+
+    /// As `div`; `none` when `rhs` is 0 or the quotient has more than
+    /// `MAX_DIGITS` digits.
+    ///
+    /// ```nabi
+    /// use decimal::Rounding;
+    ///
+    /// assert(dec"1".checked_div(0, 2, Rounding::HalfUp) is none);
+    /// ```
+    pub fn checked_div(self, rhs: Decimal | i64, places: u32, r: Rounding) -> Decimal | none {
+        let rhs = whole(rhs);
+        if rhs.is_zero() || places > MAX { return none; }
+        // n / 10^s over m / 10^t, times 10^places.
+        let (up, down) = (places + rhs.scale, self.scale);
+        if up >= down {
+            if let q: i64 = small_div(self.n, up - down, rhs.n, r) { return Decimal { n: q.into(), scale: places }; }
+        }
+        let n = if up >= down { quotient(shifted(self.n, up - down), rhs.n, r) } else { quotient(self.n, shifted(rhs.n, down - up), r) };
+        checked(n, places)
+    }
+
+    /// `self` / `rhs` when the quotient has an end, `none` when it has
+    /// none (1 / 3), when `rhs` is 0 or past `MAX_DIGITS`. The scale is
+    /// that of `self` less that of `rhs`, or more if the quotient needs
+    /// it.
+    ///
+    /// ```nabi
+    /// assert(dec"10.00".div_exact(8) == dec"1.25");
+    /// assert(dec"1".div_exact(3) is none);
+    /// assert(f"{dec"10.00".div_exact(2) ?? dec"0"}" == "5.00");
+    /// ```
+    pub fn div_exact(self, rhs: Decimal | i64) -> Decimal | none {
+        let rhs = whole(rhs);
+        if rhs.is_zero() { return none; }
+        let least = self.scale.saturating_sub(rhs.scale);
+        if self.is_zero() { return Decimal { n: 0, scale: least }; }
+        // In lowest terms the quotient ends if 2 and 5 are the only
+        // primes below the line.
+        let g = self.n.gcd(rhs.n);
+        let (num, den) = (self.n / g, rhs.n / g);
+        if den.is_negative() {
+            num = -num;
+            den = -den;
+        }
+        let twos = den.trailing_zeros() ?? 0;
+        if twos > 2 * MAX as u64 { return none; }
+        den = den >> twos as u32;
+        let fives = 0u32;
+        let five: int = 5;
+        // 5^k by halves: a long power takes few steps.
+        let powers: List<int> = [five];
+        while powers[powers.len() - 1].bit_length() * 2 <= den.bit_length() + 1 {
+            let p = powers[powers.len() - 1];
+            powers.push(p * p);
+        }
+        for i in (0..powers.len()).rev() {
+            let (q, r) = den.div_rem(powers[i]);
+            if r.is_zero() {
+                den = q;
+                fives += 1u32 << i as u32;
+            }
+        }
+        if den != 1 { return none; }
+        let k = (twos as u32).max(fives);
+        num = num * (int::from(2i64).pow(k - twos as u32) * five.pow(k - fives));
+        // num / 10^(k + s - t), then to the least scale.
+        let scale = (k + self.scale) as i64 - rhs.scale as i64;
+        if scale < least as i64 {
+            num = shifted_within(num, (least as i64 - scale) as u32)?;
+            scale = least as i64;
+        }
+        if scale > 2 * MAX as i64 { return none; }
+        let out = Decimal { n: num, scale: scale as u32 };
+        if out.scale > least {
+            let short = out.normalize();
+            out = if short.scale >= least { short } else { Decimal { n: shifted(short.n, least - short.scale), scale: least } };
+        }
+        checked(out.n, out.scale)
+    }
+
+    /// `n` parts at the scale of `self` whose sum is `self`: equal, but
+    /// for one unit of the last digit more in as many of the first ones
+    /// as it takes. Panics when `n` is 0.
+    ///
+    /// ```nabi
+    /// assert(f"{dec"100.00".split(3):?}" == "[33.34, 33.33, 33.33]");
+    /// assert(f"{dec"-0.05".split(2):?}" == "[-0.03, -0.02]");
+    /// assert(f"{dec"1".split(3):?}" == "[1, 0, 0]");
+    /// assert(dec"9.99".split(7).into_iter().sum() == dec"9.99");
+    /// ```
+    #[track_caller]
+    pub fn split(self, n: usize) -> List<Decimal> {
+        if n == 0 { panic("Decimal::split: 0 parts; pass at least 1"); }
+        let (q, r) = self.n.div_rem(int::from(n));
+        let one: int = if self.is_negative() { -1 } else { 1 };
+        let part = Decimal { n: q, scale: self.scale };
+        let more = Decimal { n: q + one, scale: self.scale };
+        // Under `n`, so it fits.
+        let extra = r.abs().to_u64() ?? 0;
+        List::from_fn(n, |i| if (i as u64) < extra { more } else { part })
+    }
+
+    /// The text for a message: a long number by its size.
+    pub(pkg) fn short(self) -> str {
+        if self.scale > 60 || self.precision() > 60 { f"a number of {self.precision()} digits" } else { self.to_str() }
+    }
+}
+
+/// `normalize` for a coefficient past `i64`.
+fn stripped(d: Decimal) -> Decimal {
+    let (n, s) = (d.n, d.scale);
+    // 10^k divides n only if 2^k does.
+    let most = (n.trailing_zeros() ?? 0).min(s as u64) as u32;
+    let step = 1u32;
+    while step * 2 <= most { step *= 2; }
+    while step > 0 {
+        while step <= most {
+            let (q, r) = n.div_rem(ten(step));
+            if !r.is_zero() { break; }
+            n = q;
+            s -= step;
+            most -= step;
+        }
+        step /= 2;
+    }
+    Decimal { n: n, scale: s }
+}
+
+pub(pkg) const fn too_long() -> DecimalError {
+    DecimalError::Limit { why: f"the number has more than {MAX_DIGITS} digits: round it, or keep it as text" }
+}
+
+/// `shifted`, `none` where it is sure to be too long.
+fn shifted_within(n: int, k: u32) -> int | none {
+    if k > MAX && !n.is_zero() { return none; }
+    if n.is_zero() { n } else { shifted(n, k) }
+}
+
+/// `a` 10^`k` / `b`, where all of it fits an `i64`.
+#[inline]
+fn small_div(a: int, k: u32, b: int, r: Rounding) -> i64 | none { quotient64(scaled(a.to_i64()?, k)?, b.to_i64()?, r) }
+
+/// Both coefficients at the larger scale, where they fit an `i64`.
+#[inline]
+pub(pkg) const fn level(a: Decimal, b: Decimal) -> (i64, i64) | none {
+    let x = a.n.to_i64()?;
+    let y = b.n.to_i64()?;
+    if a.scale == b.scale { return (x, y); }
+    if a.scale < b.scale { (scaled(x, b.scale - a.scale)?, y) } else { (x, scaled(y, a.scale - b.scale)?) }
+}
+
+/// Both coefficients at the larger scale, and it.
+pub(pkg) fn aligned(a: Decimal, b: Decimal) -> (int, int, u32) {
+    if a.scale == b.scale { return (a.n, b.n, a.scale); }
+    if a.scale < b.scale { (shifted(a.n, b.scale - a.scale), b.n, b.scale) } else { (a.n, shifted(b.n, a.scale - b.scale), a.scale) }
+}

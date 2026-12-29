@@ -1,0 +1,48 @@
+//! The one error type of the package: what was wrong and what to write
+//! instead.
+
+/// Why a text, a conversion or a `rescale` gave no `Decimal`.
+///
+/// ```nabi
+/// use decimal::{Decimal, DecimalError};
+///
+/// try Decimal::parse("1,250.00") catch e {
+///     assert(f"{e}" == "bad decimal `1,250.00`: `,` at byte 1: write the digits without grouping and `.` before the decimals, like `1250.50`");
+///     dec"0"
+/// };
+/// ```
+#[derive(Clone, PartialEq, Debug)]
+pub enum DecimalError {
+    /// The text is not a decimal number. `at` is the byte it goes wrong
+    /// at.
+    Syntax { text: str; at: usize; why: str; },
+    /// More digits than a `Decimal` holds, or than an exponent may add.
+    Limit { why: str; },
+    /// The result would lose digits.
+    Inexact { why: str; },
+    /// The value does not fit the type asked for, or is NaN or infinite.
+    Range { why: str; },
+}
+
+impl DecimalError {
+    /// What went wrong, for display.
+    ///
+    /// ```nabi
+    /// let e = decimal::DecimalError::Range { why: "300 does not fit `u8`" };
+    /// assert(e.message() == "300 does not fit `u8`");
+    /// ```
+    pub const fn message(self) -> str {
+        match self {
+            DecimalError::Syntax { text, at: _, why } => "bad decimal `" + text + "`: " + why,
+            DecimalError::Limit { why } => why,
+            DecimalError::Inexact { why } => why,
+            DecimalError::Range { why } => why,
+        }
+    }
+}
+
+impl Display for DecimalError {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try f.write_str(self.message()) }
+}
+
+impl Error for DecimalError {}

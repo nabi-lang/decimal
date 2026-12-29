@@ -1,0 +1,26 @@
+//! The `dec".."` literal. A package that depends on this one writes it
+//! with no `use`.
+
+use pkg::Decimal;
+use pkg::parse;
+
+/// `dec"19.90"` is the `Decimal` 19.90, digits and scale as written. It
+/// is read when the program is compiled: a bad one is a compile error
+/// where it stands, and nothing is read when the program runs. It takes
+/// what `Decimal::parse` takes, up to 38 digits.
+///
+/// A number suffix (`19.90` with a name behind it) would go through
+/// `f64`, which drops the last zero and every digit past the 17th.
+///
+/// ```nabi
+/// const PRICE: Decimal = dec"19.90";
+///
+/// assert(PRICE.scale() == 2 && PRICE == dec"19.9");
+/// assert(f"{dec"-0.12345678901234567890123"}" == "-0.12345678901234567890123");
+/// ```
+///
+/// ```nabi,compile_fail,E0079
+/// let price = dec"1,250.00";
+/// ```
+#[literal("dec" string)]
+pub const fn dec(text: str) -> Decimal { parse::literal(text) }

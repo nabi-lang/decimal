@@ -1,0 +1,105 @@
+//! Writing text.
+
+use pkg::tens::{TENS, shifted};
+use pkg::{Decimal, Rounding};
+
+/// The digits of `d` with its point, no sign.
+fn plain(d: Decimal) -> str {
+    let s = d.scale as usize;
+    if let v: i64 = d.n.to_i64() {
+        let m = v.unsigned_abs();
+        if s == 0 { return f"{m}"; }
+        if s < 19 {
+            let one = TENS[s] as u64;
+            // A 1 before the decimals keeps their zeros.
+            if s < 18 { return f"{m / one}.{(f"{one + m % one}")[1:]}"; }
+        }
+    }
+    let t = d.n.abs().to_str();
+    if s == 0 { return t; }
+    if t.len() <= s { return "0." + "0".repeat(s - t.len()) + t; }
+    let cut = t.len() - s;
+    f"{t[0:cut]}.{t[cut:]}"
+}
+
+/// `1.5e3`: one digit before the point, `prec` after it or all there are.
+fn scientific(d: Decimal, prec: usize | none, upper: bool) -> str {
+    let t = d.n.abs().to_str();
+    let exp = if d.is_zero() { 0i64 } else { t.len() as i64 - 1 - d.scale as i64 };
+    if let p: usize = prec {
+        if d.is_zero() { t = "0".repeat(p + 1); }
+        if t.len() > p + 1 {
+            let q = Decimal { n: d.n.abs(), scale: (t.len() - p - 1) as u32 }.round(0, Rounding::HalfEven);
+            t = q.n.to_str();
+            // 9.99 went up to 10.0.
+            if t.len() > p + 1 {
+                t = t[0:p + 1];
+                exp += 1;
+            }
+        } else {
+            t = t + "0".repeat(p + 1 - t.len());
+        }
+    }
+    let point = if t.len() > 1 { "." } else { "" };
+    f"{t[0:1]}{point}{t[1:]}{if upper { "E" } else { "e" }}{exp}"
+}
+
+impl Decimal {
+    /// Every digit with the scale kept, never an exponent: what `f"{x}"`
+    /// writes, and what `parse` reads back to the same number and scale.
+    ///
+    /// ```nabi
+    /// assert(dec"1.5e3".to_plain() == "1500" && dec"-1e-7".to_plain() == "-0.0000001");
+    /// ```
+    pub fn to_plain(self) -> str { if self.is_negative() { "-" + plain(self) } else { plain(self) } }
+
+    /// The same as `to_plain`.
+    ///
+    /// ```nabi
+    /// assert(dec"19.90".to_str() == "19.90");
+    /// ```
+    pub fn to_str(self) -> str { self.to_plain() }
+}
+
+/// All digits, never an exponent. A precision rounds half to even, as it
+/// does for an `f64` (`round` takes any `Rounding`); it, a sign, `,` or
+/// `_` between the thousands, `e` / `E` for an exponent and `%` for
+/// hundredths work as for the number types. A width aligns left unless
+/// it says `>`, and fills with spaces.
+///
+/// ```nabi
+/// let x = dec"1234567.125";
+/// assert(f"{x:.2}" == "1234567.12" && f"{x:,.2}" == "1,234,567.12" && f"{x:+}" == "+1234567.125");
+/// assert(f"{x:.3e}" == "1.235e6" && f"{dec"0.075":%}" == "7.5%");
+/// assert(f"{dec"9.50":>8}|" == "    9.50|");
+/// ```
+impl Display for Decimal {
+    fn fmt(self, ref f: Formatter) throws (FmtError) {
+        let d = self;
+        let prec = f.precision();
+        let ty = f.ty();
+        let body = match ty {
+            'e' | 'E' => scientific(d, prec, ty == 'E'),
+            'b' | 'o' | 'x' | 'X' | 'g' => panic(f"a Decimal has no form for `{ty}`: write it in base 10"),
+            _ => {
+                if ty == '%' { d = Decimal { n: shifted(d.n, 2u32.saturating_sub(d.scale)), scale: d.scale.saturating_sub(2) }; }
+                if let p: usize = prec {
+                    let p = p as u32;
+                    // Zeros past `MAX_DIGITS` are only text: no panic.
+                    d = if p >= d.scale { Decimal { n: shifted(d.n, p - d.scale), scale: p } } else { d.round(p, Rounding::HalfEven) };
+                }
+                if ty == '%' { plain(d) + "%" } else { plain(d) }
+            },
+        };
+        try f.pad_integral(!d.is_negative(), "", body)
+    }
+}
+
+/// As `Display`.
+///
+/// ```nabi
+/// assert(f"{[dec"1.50", dec"2"]:?}" == "[1.50, 2]");
+/// ```
+impl Debug for Decimal {
+    fn fmt(self, ref f: Formatter) throws (FmtError) { try Display::fmt(self, ref f) }
+}

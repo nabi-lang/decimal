@@ -1,0 +1,34 @@
+//! JSON (feature `json`): a `Decimal` is a string.
+
+use pkg::Decimal;
+use json::{FromJson, JsonError, ToJson, Value};
+
+/// A string, `"19.90"`. As a JSON number it would lose digits: most
+/// readers, the `json` package too, hold a number with a point as an
+/// `f64`.
+///
+/// ```nabi
+/// assert(json::to_str([dec"19.90"]) == "[\"19.90\"]");
+/// ```
+impl ToJson for Decimal {
+    fn to_json(self) -> Value { Value::Str(self.to_plain()) }
+}
+
+/// A string `parse` reads, or a number without a point. A number with
+/// one is an error: `json` has already rounded it.
+///
+/// ```nabi
+/// assert(try! json::from_str::<Decimal>("\"19.90\"") == dec"19.90");
+/// assert(try! json::from_str::<Decimal>("20") == dec"20");
+/// assert((try? json::from_str::<Decimal>("19.90")) is none);
+/// ```
+impl FromJson for Decimal {
+    fn from_json(v: Value) throws (JsonError) -> Decimal {
+        match v {
+            Value::Str(s) => try Decimal::parse(s) catch e { throw JsonError::new(e.message()); },
+            Value::Int(n) => pkg::number::checked(n, 0) ?? { throw JsonError::new(pkg::number::too_long().message()); },
+            Value::Float(x) => throw JsonError::new(f"expected a decimal in a string, found the number {x}: it was rounded when it was read; send it as `\"{x}\"`"),
+            _ => throw JsonError::new(f"expected a decimal in a string, found {v.kind()}"),
+        }
+    }
+}
