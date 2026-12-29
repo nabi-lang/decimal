@@ -1,0 +1,188 @@
+// Reading, writing, the literal, and the number types.
+
+use pkg::tests::suite::{d, message, same};
+use pkg::{Decimal, Rounding};
+
+#[test]
+fn reads() {
+    for (text, n, scale) in [
+        ("0", 0, 0u32), ("-0", 0, 0), ("0.00", 0, 2), ("-0.00", 0, 2), ("+1", 1, 0), ("1.", 1, 0), (".5", 5, 1), ("-.50", -50, 2),
+        ("007", 7, 0), ("00.700", 700, 3), ("1.5e3", 1500, 0), ("1.50e1", 150, 1), ("1.5E+1", 15, 0), ("1.5e-3", 15, 4),
+        ("0e5", 0, 0), ("0e-5", 0, 5), ("0.00e1", 0, 1), ("999999999999999999", 999_999_999_999_999_999, 0),
+        ("0.999999999999999999", 999_999_999_999_999_999, 18), ("0000000000000000000000.1", 1, 1),
+        ("9223372036854775807", 9_223_372_036_854_775_807, 0),
+    ] {
+        same(d(text), Decimal::new(n.into(), scale), text);
+        same(pkg::literal::dec(text), d(text), text);
+    }
+    for text in ["-9223372036854775808", "9223372036854775808", "1234567890.123456789012345678", "-12345678901234567890123456789012345678", "1e37", "0.00000000000000000000000000000000000000000000001"] {
+        same(pkg::literal::dec(text), d(text), text);
+    }
+}
+
+#[test]
+fn says_what_is_wrong() {
+    for (text, why) in [
+        ("", "bad decimal ``: it is empty: write digits, like `12.50`"),
+        ("-", "bad decimal `-`: it has no digits: write at least one, like `0.5`"),
+        (".", "bad decimal `.`: it has no digits"),
+        ("e5", "no digit at byte 0"),
+        (" 1", "a space at byte 0: take it out, or call `trim()`"),
+        ("1 ", "a space at byte 1"),
+        ("1,5", "`,` at byte 1: write the digits without grouping and `.` before the decimals, like `1250.50`"),
+        ("1.2.3", "a second `.` at byte 3"),
+        ("..1", "no digit at byte 1"),
+        ("1_000", "`_` at byte 1"),
+        ("nan", "a Decimal is a finite number"),
+        ("-Infinity", "a Decimal is a finite number"),
+        ("1e", "the exponent has no digits"),
+        ("1e+", "the exponent has no digits"),
+        ("1e1.5", "the exponent has something else than digits at byte 3"),
+        ("--1", "no digit at byte 1: write a sign at most"),
+        ("12a", "no digit at byte 2"),
+        ("$5", "no digit at byte 0"),
+        ("\u{ff11}", "no digit at byte 0"),
+        ("1\u{e9}", "no digit at byte 1"),
+        ("0x1F", "no digit at byte 1"),
+    ] {
+        let got = message(|| try Decimal::parse(text));
+        assert(got.contains(why), f"`{text}`: {got}");
+    }
+    let long = message(|| try Decimal::parse("1".repeat(500) + "x"));
+    assert(long.len() < 200, long);
+}
+
+#[test]
+fn any_text_reads_or_says_why(s: str, a: i64, b: u8) {
+    // Never a panic; what reads also reads as a literal would.
+    for t in [s, f"{a}.{s}", f"{a}e{b}", f"-{b}.{b}{s}"] {
+        if let x: Decimal = try? Decimal::parse(t) { assert_eq(d(x.to_str()), x); }
+    }
+}
+
+#[test]
+fn writes() {
+    let x = d("-1234567.125");
+    for (got, want) in [
+        (f"{x}", "-1234567.125"), (f"{x:.2}", "-1234567.12"), (f"{x:.0}", "-1234567"), (f"{x:.5}", "-1234567.12500"),
+        (f"{x:,}", "-1,234,567.125"), (f"{x:_.1}", "-1_234_567.1"), (f"{-x:+,.2}", "+1,234,567.12"), (f"{x:.2f}", "-1234567.12"),
+        (f"{x:>15}|", "   -1234567.125|"), (f"{x:<15}|", "-1234567.125   |"), (f"{x:*^16.1}", "***-1234567.1***"),
+        (f"{x:e}", "-1.234567125e6"), (f"{x:.3e}", "-1.235e6"), (f"{x:.3E}", "-1.235E6"), (f"{x:.12e}", "-1.234567125000e6"),
+        (f"{d("9.996"):.2e}", "1.00e1"), (f"{d("0.00"):e}", "0e0"), (f"{d("0"):.2e}", "0.00e0"), (f"{d("0.0500"):e}", "5.00e-2"), (f"{d("7"):e}", "7e0"),
+        (f"{d("0.075"):%}", "7.5%"), (f"{d("0.075"):.0%}", "8%"), (f"{d("2"):%}", "200%"), (f"{d("0.5"):%}", "50%"), (f"{d("-0.12345"):.1%}", "-12.3%"),
+        (f"{d("-0.001"):.2}", "0.00"), (f"{d("0"):+}", "+0"), (f"{d("999.995"):.2}", "1000.00"), (f"{d("2.5"):.0}", "2"), (f"{d("3.5"):.0}", "4"),
+        (f"{d("0.000000000000000001")}", "0.000000000000000001"), (f"{d("0.0000000000000000001")}", "0.0000000000000000001"),
+        (f"{d("9.223372036854775807")}", "9.223372036854775807"), (f"{d("0.12345678901234567890123")}", "0.12345678901234567890123"),
+    ] {
+        assert_eq(got, want);
+    }
+}
+
+#[test]
+#[should_panic(expected = "a Decimal has no form for `x`")]
+fn hexadecimal() { _ = f"{dec"1.5":x}"; }
+
+const VAT: Decimal = dec"0.19";
+const GROSS: Decimal = dec"100.00" * (VAT + 1);
+const LONG: Decimal = dec"-0.12345678901234567890123456789012345678";
+
+static LIMIT: Decimal = dec"250.00";
+
+#[test]
+fn literals() {
+    same(GROSS, d("119.0000"), "a constant formula");
+    same(LONG, d("-0.12345678901234567890123456789012345678"), "a long literal");
+    assert(LIMIT == dec"250");
+    let rates: Dict<Decimal, str> = {dec"0.19": "standard", dec"0.070": "reduced"};
+    assert(rates.get(dec"0.07") == "reduced" && rates.get(d("0.190")) == "standard");
+    let seen: Set<Decimal> = {dec"1.0", dec"1.00", dec"12345678901234567890.1"};
+    assert(seen.len() == 2 && d("12345678901234567890.100") in seen);
+}
+
+fn shared<T: Send + Sync + Copy>(_: T) {}
+
+#[test]
+fn is_a_plain_value() {
+    shared(dec"1.5");
+    assert(T_SIZE <= 32);
+    let x = dec"1.5";
+    let y = x;
+    y += 1;
+    y *= dec"2";
+    y -= dec"0.5";
+    y %= dec"4";
+    assert(f"{x} {y}" == "1.5 0.5");
+    assert(Decimal::default().is_zero() && [dec"2", dec"3.5"].iter().product() == dec"7");
+}
+
+const T_SIZE: usize = 32;
+
+#[test]
+fn whole_numbers_go_in_and_out(a: i64, b: u64, c: i8) {
+    assert(try! i64::try_from(Decimal::from(a)) == a && try! u64::try_from(Decimal::from(b)) == b);
+    assert(try! i128::try_from(Decimal::from(a as i128 * b as i128)) == a as i128 * b as i128);
+    assert(try! i8::try_from(Decimal::new(int::from(c) * 100, 2)) == c);
+    assert_eq((try? u64::try_from(Decimal::from(a))) is none, a < 0);
+    assert_eq((try? i8::try_from(Decimal::from(a))) is none, !(-128 <= a <= 127));
+    assert((try? int::try_from(Decimal::new(int::from(a) * 10 + 1, 1))) is none);
+}
+
+#[test]
+fn conversion_errors() {
+    assert_eq(message(|| try u8::try_from(d("300"))), "300 does not fit `u8`");
+    assert_eq(message(|| try u8::try_from(d("2.50"))), "2.50 is not a whole number: make it one first, like `x.round(0, Rounding::..)`");
+    assert_eq(message(|| try Decimal::from_f64_exact(f64::NAN)), "a Decimal is a finite number, not NaN: use `Decimal | none` where there may be none");
+    assert(message(|| try Decimal::from_f64_shortest(f64::NEG_INFINITY)).contains("not -inf"));
+}
+
+#[test]
+fn floats_go_in_and_out(x: f64) {
+    if !x.is_finite() { return; }
+    let e = try! Decimal::from_f64_exact(x);
+    assert_eq(e.to_f64(), x);
+    let s = try! Decimal::from_f64_shortest(x);
+    assert_eq(s.to_f64(), x);
+    // An `f64` prints its shortest digits too.
+    if x != 0.0 { assert_eq(s.to_str(), f"{x}"); }
+}
+
+/// `to_f64` gives the float nearest to `x`, the even one of two.
+fn nearest(x: Decimal) {
+    let f = x.to_f64();
+    if f.is_infinite() {
+        // Half a step past the largest.
+        assert(x.abs() >= try! Decimal::from_f64_exact(f64::MAX) + Decimal::from(int::from(2i64) ** 970));
+        return;
+    }
+    let off = |v: f64| (try! Decimal::from_f64_exact(v) - x).abs();
+    let here = off(f);
+    for v in [f.next_up(), f.next_down()] {
+        if v.is_infinite() { continue; }
+        let there = off(v);
+        assert(here < there || here == there && f.to_bits() % 2 == 0, f"{x} gave {f}, and {v} is nearer");
+    }
+}
+
+#[test]
+fn nearest_floats(x: Decimal, a: f64, n: i64, k: u8) {
+    nearest(x);
+    // Around 2^53, where a coefficient stops being a float.
+    nearest(Decimal::new(int::from(n / 256), k as u32 % 30));
+    if !a.is_finite() || a.next_up().is_infinite() { return; }
+    // Between two floats, and as little off it as can be.
+    let half = (try! Decimal::from_f64_exact(a) + try! Decimal::from_f64_exact(a.next_up())).div_exact(2) ?? dec"0";
+    let bit = Decimal::new(1, half.scale() + 5);
+    for y in [half, half + bit, half - bit] { nearest(y); }
+}
+
+#[test]
+fn the_largest_floats() {
+    let top = Decimal::from(int::from(2i64) ** 1024 - int::from(2i64) ** 970);
+    assert_eq(top.to_f64(), f64::INFINITY);
+    assert_eq((-top).to_f64(), f64::NEG_INFINITY);
+    assert_eq((top - 1).to_f64(), f64::MAX);
+    assert_eq(d("1e-400").to_f64(), 0.0);
+    assert_eq(d("9007199254740993").to_f64(), 9007199254740992.0);
+    same(try! Decimal::from_f64_exact(-0.0), d("0"), "-0.0");
+    same(try! Decimal::from_f64_shortest(1e22).round(1, Rounding::Down), d("10000000000000000000000.0"), "1e22");
+}

@@ -1,0 +1,59 @@
+//! Tests: each operation against exact `int` arithmetic, the algebra of
+//! generated numbers, every rounding against its definition, text both
+//! ways, floats against their exact values, the limits, literals.
+
+mod cases;
+mod laws;
+mod limits;
+mod rounding;
+#[cfg(feature = "json")]
+mod serial;
+mod text;
+
+use pkg::{Decimal, DecimalError, Rounding};
+use std::random::Rng;
+use std::test::{Gen, Generate};
+
+pub const ROUNDINGS: [Rounding; 7] = [
+    Rounding::HalfEven, Rounding::HalfUp, Rounding::HalfDown, Rounding::Up, Rounding::Down, Rounding::Ceil, Rounding::Floor,
+];
+
+/// 0, prices, whole `i64`s and numbers of up to 60 digits, with up to 40
+/// after the point and now and then only zeros at the end.
+impl Generate for Decimal {
+    fn generate(ref g: Gen) -> Decimal {
+        let n: int = match g.range(0..4) {
+            0 => int::from(g.range(-100_000i64..=100_000)),
+            1 => int::from(g.any::<i64>()),
+            2 => int::from(g.any::<i64>()) * int::from(g.any::<i64>()) * int::from(g.any::<i64>()),
+            _ => int::from(g.any::<i16>()) * int::from(10i64).pow(g.range(0u32..30)),
+        };
+        Decimal::new(n, if g.bool() { g.range(0u32..5) } else { g.range(0u32..=40) })
+    }
+}
+
+impl Generate for Rounding {
+    fn generate(ref g: Gen) -> Rounding { ROUNDINGS[g.range(0usize..7)] }
+}
+
+/// `text` as a number.
+#[track_caller]
+pub fn d(text: str) -> Decimal { try Decimal::parse(text) catch e { panic(f"{e}") } }
+
+/// 10^k.
+pub fn ten(k: u32) -> int { int::from(10i64) ** k }
+
+/// The value of `x` in units of 10^-`scale`.
+pub fn units(x: Decimal, scale: u32) -> int { x.coefficient() * ten(scale - x.scale()) }
+
+/// The same digits and scale, not only the same value.
+#[track_caller]
+pub fn same(got: Decimal, want: Decimal, what: str) {
+    if got.coefficient() != want.coefficient() || got.scale() != want.scale() { panic(f"{what}: {got}, expected {want}"); }
+}
+
+/// What `f` throws, as text; "" when it does not.
+pub fn message<T>(f: fn() throws (DecimalError) -> T) -> str {
+    _ = try f() catch e { return f"{e}"; };
+    ""
+}

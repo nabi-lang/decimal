@@ -1,0 +1,122 @@
+// Each `Rounding` against its definition, over `int` fractions.
+
+use pkg::tests::suite::{ROUNDINGS, d, same, ten, units};
+use pkg::{Decimal, Rounding};
+
+/// Check that the whole number `q` is `num` / `den`, `den` > 0, by `r`.
+#[track_caller]
+fn check(q: int, num: int, den: int, r: Rounding) {
+    // How far `q` is above the true value, in units of 1 / den.
+    let off = q * den - num;
+    let what = f"{num} / {den} by {r:?} gave {q}";
+    assert(off.abs() < den, what);
+    if off.is_zero() { return; }
+    let up = if num.is_negative() { off.is_negative() } else { off.is_positive() };
+    let ok = match r {
+        Rounding::Up => up,
+        Rounding::Down => !up,
+        Rounding::Ceil => off.is_positive(),
+        Rounding::Floor => off.is_negative(),
+        _ => {
+            let twice = off.abs() * 2;
+            twice < den || twice == den && match r {
+                Rounding::HalfUp => up,
+                Rounding::HalfDown => !up,
+                _ => (q % 2).is_zero(),
+            }
+        },
+    };
+    assert(ok, what);
+}
+
+#[test]
+fn rounds(x: Decimal, places: u8, r: Rounding) {
+    let p = places as u32 % 45;
+    let y = x.round(p, r);
+    assert_eq(y.scale(), p);
+    let s = x.scale().max(p);
+    check(y.coefficient(), units(x, s), ten(s - p), r);
+    // A number of that many places stays.
+    same(y.round(p, r), y, "rounded twice");
+}
+
+/// Ties and their neighbours, which chance seldom makes.
+#[test]
+fn ties(n: i32, places: u8, r: Rounding, long: bool) {
+    let p = places as u32 % 6;
+    let head = if long { int::from(n) * ten(25) + 1 } else { int::from(n) };
+    for low in [4_999, 5_000, 5_001, 0, 1, 9_999] {
+        let low: int = low.into();
+        let x = Decimal::new(head * 10_000 + if head.is_negative() { -low } else { low }, p + 4);
+        check(x.round(p, r).coefficient(), x.coefficient(), ten(4), r);
+    }
+}
+
+#[test]
+fn quotients(a: Decimal, b: Decimal, places: u8, r: Rounding) {
+    if b.is_zero() { return; }
+    let p = places as u32 % 45;
+    let q = a.div(b, p, r);
+    assert_eq(q.scale(), p);
+    // a / b in units of 10^-p.
+    let (num, den) = (a.coefficient() * ten(b.scale() + p), b.coefficient() * ten(a.scale()));
+    if den.is_negative() {
+        num = -num;
+        den = -den;
+    }
+    check(q.coefficient(), num, den, r);
+}
+
+/// Halves of odd divisors, where the tie is one of the divisor.
+#[test]
+fn quotient_ties(n: i32, k: i16, r: Rounding) {
+    if k == 0 { return; }
+    let b = Decimal::from(k) * 2;
+    let a = Decimal::from(n) * b + Decimal::from(k);
+    let (num, den) = (a.coefficient(), b.coefficient());
+    if den.is_negative() {
+        num = -num;
+        den = -den;
+    }
+    check(a.div(b, 0, r).coefficient(), num, den, r);
+}
+
+#[test]
+fn steps(x: Decimal, step: Decimal, r: Rounding) {
+    let step = step.abs();
+    if step.is_zero() { return; }
+    let y = x.round_to(step, r);
+    assert_eq(y.scale(), step.scale());
+    let q = y.div_exact(step) ?? panic(f"{y} is no multiple of {step}");
+    let s = x.scale().max(step.scale());
+    check(try! int::try_from(q), units(x, s), units(step, s), r);
+}
+
+#[test]
+fn rescales(x: Decimal, places: u8) {
+    let p = places as u32 % 45;
+    match try? x.rescale(p) {
+        y: Decimal => assert(y == x && y.scale() == p),
+        none => assert(x.normalize().scale() > p),
+    }
+}
+
+#[test]
+fn the_ends_of_i64() {
+    let (lo, hi) = (d("-9223372036854775808"), d("9223372036854775807"));
+    for r in ROUNDINGS {
+        for x in [lo, hi, lo + 1, hi - 1] {
+            for y in [lo, hi, d("-1"), d("1"), d("2"), d("-3")] {
+                let (num, den) = (x.coefficient(), y.coefficient());
+                if den.is_negative() {
+                    num = -num;
+                    den = -den;
+                }
+                check(x.div(y, 0, r).coefficient(), num, den, r);
+            }
+            for p in 0u32..19 { check(Decimal::new(x.coefficient(), 19).round(p, r).coefficient(), x.coefficient(), ten(19 - p), r); }
+        }
+    }
+    assert_eq(-lo, d("9223372036854775808"));
+    assert_eq(lo.div(-1, 0, Rounding::Down), d("9223372036854775808"));
+}

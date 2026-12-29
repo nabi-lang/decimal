@@ -1,0 +1,38 @@
+// The `json` feature.
+
+use pkg::Decimal;
+use pkg::tests::suite::{d, same};
+
+#[derive(json::Json, Debug, PartialEq)]
+struct Line { item: str; price: Decimal; discount: Decimal | none; }
+
+#[test]
+fn a_struct_goes_both_ways() {
+    let x = Line { item: "tea", price: dec"19.90", discount: none };
+    let t = json::to_str(x);
+    assert_eq(t, "{\"item\":\"tea\",\"price\":\"19.90\",\"discount\":null}");
+    let y: Line = try! json::from_str(t);
+    assert(y == x && y.price.scale() == 2);
+}
+
+#[test]
+fn any_number_goes_both_ways(x: Decimal) {
+    same(try! json::from_str(json::to_str(x)), x, "through JSON");
+}
+
+#[test]
+fn numbers() {
+    assert_eq(try! json::from_str::<Decimal>("12345678901234567890123"), d("12345678901234567890123"));
+    for (text, why) in [
+        ("{\"item\": \"tea\", \"price\": 19.9}", "1:26: expected a decimal in a string, found the number 19.9: it was rounded when it was read; send it as `\"19.9\"`"),
+        ("{\"item\": \"tea\", \"price\": \"1,5\"}", "1:26: bad decimal `1,5`: `,` at byte 1"),
+        ("{\"item\": \"tea\", \"price\": true}", "1:26: expected a decimal in a string, found bool"),
+    ] {
+        let got = "";
+        _ = try json::from_str::<Line>(text) catch e {
+            got = f"{e}";
+            Line { item: "", price: dec"0", discount: none }
+        };
+        assert(got.contains(why), got);
+    }
+}

@@ -1,0 +1,151 @@
+// The algebra, on generated numbers. Every operation is also done on the
+// coefficients with `int`.
+
+use pkg::tests::suite::{same, ten, units};
+use pkg::{Decimal, Rounding};
+use core::hash::{BuildHasher, Hasher, RandomState};
+
+#[test]
+fn sums(a: Decimal, b: Decimal, c: Decimal) {
+    same(a + b, b + a, "a + b = b + a");
+    same((a + b) + c, a + (b + c), "(a + b) + c = a + (b + c)");
+    assert_eq(a + b - b, a);
+    assert_eq(a - b, -(b - a));
+    same(a + Decimal::ZERO, a, "a + 0");
+    let s = a.scale().max(b.scale());
+    same(a + b, Decimal::new(units(a, s) + units(b, s), s), "a + b");
+    same(a - b, Decimal::new(units(a, s) - units(b, s), s), "a - b");
+}
+
+#[test]
+fn products(a: Decimal, b: Decimal, c: Decimal) {
+    same(a * b, b * a, "a b = b a");
+    same((a * b) * c, a * (b * c), "(a b) c = a (b c)");
+    assert_eq(a * (b + c), a * b + a * c);
+    same(a * Decimal::ONE, a, "a 1");
+    same(a * b, Decimal::new(a.coefficient() * b.coefficient(), a.scale() + b.scale()), "a b");
+}
+
+#[test]
+fn integers_mix(a: Decimal, n: i64) {
+    let m = Decimal::from(n);
+    same(a + n, a + m, "a + n");
+    same(n - a, m - a, "n - a");
+    same(n * a, a * m, "n a");
+    if n != 0 { same(a % n, a % m, "a % n"); }
+}
+
+#[test]
+fn powers(a: Decimal, k: u8) {
+    let k = k as u32 % 9;
+    let want = Decimal::ONE;
+    for _ in 0..k { want = want * a; }
+    same(a ** k, want, "a ** k");
+}
+
+#[test]
+fn remainders(a: Decimal, b: Decimal) {
+    if b.is_zero() { return; }
+    let r = a % b;
+    let q = a.div(b, 0, Rounding::Down);
+    assert_eq(q * b + r, a);
+    assert(r.abs() < b.abs() && (r.is_zero() || r.is_negative() == a.is_negative()));
+    assert_eq(r.scale(), a.scale().max(b.scale()));
+}
+
+/// `a` against `b` as fractions of `int`s.
+fn exactly(a: Decimal, b: Decimal) -> Ordering {
+    (a.coefficient() * ten(b.scale())).cmp(b.coefficient() * ten(a.scale()))
+}
+
+fn order(a: Decimal, b: Decimal) {
+    let want = exactly(a, b);
+    assert_eq(a.cmp(b), want);
+    assert((a < b) == want.is_lt() && (a > b) == want.is_gt() && (a <= b) == !want.is_gt() && (a >= b) == !want.is_lt());
+    assert((a == b) == want.is_eq() && (a != b) == !want.is_eq());
+    assert_eq(a.min(b), if want.is_gt() { b } else { a });
+}
+
+#[test]
+fn ordering(a: Decimal, b: Decimal, k: u8) {
+    order(a, b);
+    order(a, -a);
+    // The same number, and the nearest ones, at another scale.
+    let long = try! a.rescale(a.scale() + k as u32 % 30);
+    order(a, long);
+    order(long, a);
+    let ulp = Decimal::new(1, long.scale());
+    order(a, long + ulp);
+    order(long - ulp, a);
+    // Near in size, far in scale.
+    for n in [2, 3, 5, 9, 11] {
+        let n: int = n.into();
+        order(a, Decimal::new(long.coefficient() * n, long.scale()));
+        order(Decimal::new(long.coefficient() / n, long.scale()), a);
+    }
+}
+
+fn hash(s: RandomState, x: Decimal) -> u64 {
+    let h = s.build_hasher();
+    x.hash(ref h);
+    h.finish()
+}
+
+#[test]
+fn hashing(a: Decimal, k: u8) {
+    let s = RandomState::new();
+    let long = try! a.rescale(a.scale() + k as u32 % 60);
+    assert_eq(hash(s, a), hash(s, long));
+    assert_eq(hash(s, a), hash(s, a.normalize()));
+}
+
+#[test]
+fn normal_form(a: Decimal) {
+    let n = a.normalize();
+    assert_eq(n, a);
+    assert(n.scale() == 0 || !(n.coefficient() % 10).is_zero());
+    assert_eq(a.is_whole(), (a.coefficient() % ten(a.scale())).is_zero());
+    assert_eq(a.precision(), a.coefficient().abs().to_str().len());
+}
+
+#[test]
+fn text_goes_both_ways(a: Decimal) {
+    let t = a.to_plain();
+    same(try! Decimal::parse(t), a, "parse(print(a))");
+    assert_eq(f"{a}", t);
+    assert_eq(f"{a:?}", t);
+    assert(!t.contains("e"));
+    let e = f"{a:e}";
+    assert_eq(try! Decimal::parse(e), a);
+}
+
+#[test]
+fn shares(a: Decimal, n: u8) {
+    let n = n as usize + 1;
+    let parts = a.split(n);
+    assert_eq(parts.len(), n);
+    same(parts.iter().sum() + Decimal::new(0, a.scale()), a, "the sum of the parts");
+    let ulp = Decimal::new(1, a.scale());
+    for i in 1..n {
+        let step = parts[i - 1].abs() - parts[i].abs();
+        assert(parts[i].scale() == a.scale() && (step.is_zero() || step == ulp));
+    }
+    assert(parts[0].abs() - parts[n - 1].abs() <= ulp);
+}
+
+#[test]
+fn exact_quotients(a: Decimal, b: Decimal) {
+    if b.is_zero() { return; }
+    let least = a.scale().saturating_sub(b.scale());
+    if let q: Decimal = a.div_exact(b) {
+        assert_eq(q * b, a);
+        assert(q.scale() >= least);
+        assert(q.scale() == least || q.normalize().scale() == q.scale());
+    } else {
+        // No end within as many digits as 2s and 5s could need.
+        for k in [0u32, 1, 10, 300] { assert_ne(a.div(b, k, Rounding::Down) * b, a); }
+    }
+    // A product always divides back.
+    assert_eq((a * b).div_exact(b), a);
+    same((a * b).div_exact(b) ?? Decimal::ZERO, a, "a b / b");
+}

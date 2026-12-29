@@ -1,0 +1,106 @@
+// The limits: errors and panics before memory is used up.
+
+use pkg::tests::suite::{d, message};
+use pkg::{Decimal, MAX_DIGITS, Rounding};
+
+fn nines() -> Decimal { d("9".repeat(MAX_DIGITS)) }
+
+#[test]
+fn text() {
+    assert(message(|| try Decimal::parse("1e999999999")).contains("the exponent is past 9999"));
+    assert(message(|| try Decimal::parse("1e-99999999999999999999999")).contains("the exponent is past 9999"));
+    assert_eq(d("1e9999").precision(), 10_000);
+    assert_eq(d("1e-9999").scale(), 9_999);
+    assert_eq(d("0e9999").to_str(), "0");
+    assert_eq(message(|| try Decimal::parse("1".repeat(MAX_DIGITS + 1))), "the number has more than 200000 digits: round it, or keep it as text");
+    assert(message(|| try Decimal::parse("1".repeat(MAX_DIGITS) + "e1")).contains("200000 digits"));
+    assert(message(|| try Decimal::parse("0." + "0".repeat(MAX_DIGITS) + "1")).contains("200000 digits"));
+}
+
+/// The longest `numeric`: 131072 digits, a point, 16383 digits.
+#[test]
+fn postgres_numeric() {
+    let t = "9".repeat(131_072) + "." + "1234567".repeat(2340) + "123";
+    let x = d(t);
+    assert(x.scale() == 16_383 && x.precision() == 147_455);
+    assert(x.to_str() == t);
+    assert(x == x.round(16_384, Rounding::HalfEven));
+}
+
+#[test]
+fn operations() {
+    let x = nines();
+    assert_eq(x.precision(), MAX_DIGITS);
+    assert(x.checked_add(d("1")) is none && x.checked_sub(d("-1")) is none && x.checked_mul(d("10")) is none);
+    assert(x.checked_add(d("0")) == x && x.checked_add(d("0.1")) is none);
+    assert(x.checked_pow(2) is none && d("1.1").checked_pow(4_000_000_000) is none);
+    assert(d("1").checked_pow(4_000_000_000) == d("1") && d("0").checked_pow(4_000_000_000) == d("0"));
+    assert(d("2").checked_pow(664_385) != none && d("2").checked_pow(664_386) is none);
+    assert(d("1").checked_div(d("3"), 200_001, Rounding::Down) is none);
+    assert(x.checked_div(d("0.1"), 0, Rounding::Down) is none);
+    assert(message(|| try x.rescale(1)).contains("200000 digits"));
+    assert(message(|| try d("1").rescale(4_000_000_000)).contains("200000 digits"));
+    let tiny = Decimal::new(1, 200_000);
+    assert(tiny.checked_mul(tiny) is none && tiny.checked_add(d("1")) is none);
+    assert(tiny < x && -tiny > -x && tiny > d("0") && tiny != x && x > d("9e9998"));
+    assert(tiny.div_exact(x) is none && x.div_exact(tiny) is none);
+}
+
+/// Writing never panics: zeros a precision asks for are no digits of a
+/// `Decimal`.
+#[test]
+fn writes_the_longest() {
+    let x = nines();
+    assert_eq(f"{x:.2}".len(), MAX_DIGITS + 3);
+    assert_eq(f"{x:%}".len(), MAX_DIGITS + 3);
+    assert_eq(f"{x:.3e}", "1.000e200000");
+    assert_eq(f"{x:,}".len(), MAX_DIGITS + 66_666);
+}
+
+#[test]
+#[should_panic(expected = "Decimal::add: the result has more than 200000 digits")]
+fn add_past() { _ = nines() + 1; }
+
+#[test]
+#[should_panic(expected = "Decimal::mul: the result has more than 200000 digits")]
+fn mul_past() { _ = nines() * dec"0.1" * 10; }
+
+#[test]
+#[should_panic(expected = "Decimal::pow: the result has more than 200000 digits")]
+fn pow_past() { _ = dec"1.5" ** 200_001; }
+
+#[test]
+#[should_panic(expected = "Decimal::round: the result has more than 200000 digits")]
+fn round_past() { _ = dec"1".round(200_001, Rounding::Up); }
+
+#[test]
+#[should_panic(expected = "Decimal::new: the result has more than 200000 digits")]
+fn new_past() { _ = Decimal::new(1, 200_001); }
+
+#[test]
+#[should_panic(expected = "Decimal::div: division by zero")]
+fn div_zero() { _ = dec"1".div(0, 2, Rounding::Up); }
+
+#[test]
+#[should_panic(expected = "Decimal::rem: division by zero")]
+fn rem_zero() { _ = dec"1" % dec"0.00"; }
+
+#[test]
+#[should_panic(expected = "Decimal::split: 0 parts")]
+fn split_zero() { _ = dec"1".split(0); }
+
+#[test]
+#[should_panic(expected = "Decimal::round_to: the step is not positive")]
+fn step_zero() { _ = dec"1".round_to(dec"-0.05", Rounding::Up); }
+
+#[test]
+#[should_panic(expected = "Ord::clamp")]
+fn clamp_reversed() { _ = dec"1".clamp(dec"2", dec"1"); }
+
+#[test]
+#[should_panic(expected = "a `dec` literal has at most 38 digits, this one 39")]
+fn long_literal() { _ = pkg::literal::dec("1e38"); }
+
+#[test]
+#[should_panic(expected = "bad decimal `1,5`")]
+fn bad_literal() { _ = pkg::literal::dec("1,5"); }
