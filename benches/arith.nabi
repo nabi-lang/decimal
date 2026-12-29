@@ -1,0 +1,98 @@
+//! 1000 operations a round on prices (two decimals, under a million) and
+//! on numbers of 40 digits.
+
+use pkg::{Decimal, Rounding};
+use core::bench::Bench;
+use core::hint::black_box;
+use std::random::{Rng, Xoshiro256PlusPlus};
+
+const N: usize = 1000;
+
+/// `N` prices.
+fn small(seed: u64) -> List<Decimal> {
+    let g = Xoshiro256PlusPlus::seed(seed);
+    List::from_fn(N, [ref g] |_| Decimal::new(int::from(g.range(1i64..100_000_000)), 2))
+}
+
+/// `N` numbers of 40 digits, 20 after the point.
+fn long(seed: u64) -> List<Decimal> {
+    let g = Xoshiro256PlusPlus::seed(seed);
+    List::from_fn(N, [ref g] |_| {
+        let s = StrBuf::new();
+        s.push((b'1' + g.below(9) as u8) as char);
+        for _ in 0..39 { s.push((b'0' + g.below(10) as u8) as char); }
+        Decimal::new(try! s.to_str().parse(), 20)
+    })
+}
+
+/// A bench of `f` on the pairs of two lists. The call is part of it:
+/// `loop_only` is what that costs.
+fn pairs(b: Bench, xs: List<Decimal>, ys: List<Decimal>, f: fn(Decimal, Decimal) -> Decimal) {
+    b.set_items(N as i64);
+    b.iter(|| {
+        for i in 0..N { _ = black_box(f(black_box(xs[i]), ys[i])); }
+    });
+}
+
+#[bench]
+fn loop_only(b: Bench) { pairs(b, small(1), small(2), |x, _| x); }
+
+#[bench]
+fn add_small(b: Bench) { pairs(b, small(1), small(2), |x, y| x + y); }
+
+#[bench]
+fn add_long(b: Bench) { pairs(b, long(1), long(2), |x, y| x + y); }
+
+/// Scales 2 and 4.
+#[bench]
+fn add_scales(b: Bench) {
+    let ys = small(2);
+    for i in 0..N { ys[i] = Decimal::new(ys[i].coefficient(), 4); }
+    pairs(b, small(1), ys, |x, y| x + y);
+}
+
+#[bench]
+fn sum_small(b: Bench) {
+    let xs = small(1);
+    b.set_items(N as i64);
+    b.iter(|| black_box(xs).iter().sum());
+}
+
+/// What `add_small` costs with no decimals about it.
+#[bench]
+fn add_int(b: Bench) {
+    let xs: List<int> = List::from_fn(N, |i| int::from(i) * 7919);
+    b.set_items(N as i64);
+    b.iter(|| {
+        for i in 0..N { _ = black_box(black_box(xs[i]) + xs[N - 1 - i]); }
+    });
+}
+
+#[bench]
+fn mul_small(b: Bench) { pairs(b, small(1), small(2), |x, y| x * y); }
+
+#[bench]
+fn mul_long(b: Bench) { pairs(b, long(1), long(2), |x, y| x * y); }
+
+#[bench]
+fn div_small(b: Bench) { pairs(b, small(1), small(2), |x, y| x.div(y, 6, Rounding::HalfEven)); }
+
+#[bench]
+fn div_long(b: Bench) { pairs(b, long(1), long(2), |x, y| x.div(y, 20, Rounding::HalfEven)); }
+
+#[bench]
+fn round_small(b: Bench) { pairs(b, small(1), small(2), |x, _| x.round(1, Rounding::HalfUp)); }
+
+#[bench]
+fn round_long(b: Bench) { pairs(b, long(1), long(2), |x, _| x.round(2, Rounding::HalfUp)); }
+
+#[bench]
+fn sort_small(b: Bench) {
+    let xs = small(1);
+    b.set_items(N as i64);
+    b.iter(|| {
+        let ys = xs.clone();
+        ys.sort();
+        ys
+    });
+}

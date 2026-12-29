@@ -1,0 +1,69 @@
+//! Reading and writing 1000 numbers: prices, and numbers of 40 digits.
+
+use pkg::Decimal;
+use core::bench::Bench;
+use core::hint::black_box;
+use std::random::{Rng, Xoshiro256PlusPlus};
+
+const N: usize = 1000;
+
+/// `N` numbers with `whole` digits before the point and `frac` after.
+fn texts(whole: usize, frac: usize) -> List<str> {
+    let g = Xoshiro256PlusPlus::seed(7);
+    List::from_fn(N, [ref g] |_| {
+        let s = StrBuf::new();
+        s.push((b'1' + g.below(9) as u8) as char);
+        for _ in 1..whole { s.push((b'0' + g.below(10) as u8) as char); }
+        s.push('.');
+        for _ in 0..frac { s.push((b'0' + g.below(10) as u8) as char); }
+        s.to_str()
+    })
+}
+
+fn numbers(xs: List<str>) -> List<Decimal> { xs.iter().map(|s| try! Decimal::parse(s)).collect::<List<Decimal>>() }
+
+fn parse(b: Bench, xs: List<str>) {
+    b.set_items(N as i64);
+    b.iter(|| {
+        for x in xs { _ = black_box(try! Decimal::parse(black_box(x))); }
+    });
+}
+
+fn print(b: Bench, xs: List<Decimal>) {
+    b.set_items(N as i64);
+    b.iter(|| {
+        for x in xs { _ = black_box(black_box(x).to_str()); }
+    });
+}
+
+#[bench]
+fn parse_small(b: Bench) { parse(b, texts(6, 2)); }
+
+#[bench]
+fn parse_long(b: Bench) { parse(b, texts(20, 20)); }
+
+/// The `f64` reader on the same text.
+#[bench]
+fn parse_f64(b: Bench) {
+    let xs = texts(6, 2);
+    b.set_items(N as i64);
+    b.iter(|| {
+        for x in xs { _ = black_box(try! black_box(x).parse::<f64>()); }
+    });
+}
+
+#[bench]
+fn print_small(b: Bench) { print(b, numbers(texts(6, 2))); }
+
+#[bench]
+fn print_long(b: Bench) { print(b, numbers(texts(20, 20))); }
+
+/// Through the formatter, `f"{x}"`.
+#[bench]
+fn format_small(b: Bench) {
+    let xs = numbers(texts(6, 2));
+    b.set_items(N as i64);
+    b.iter(|| {
+        for x in xs { _ = black_box(f"{black_box(x)}"); }
+    });
+}
