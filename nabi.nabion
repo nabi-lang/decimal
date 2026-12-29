@@ -1,0 +1,18 @@
+Package {
+    name: "decimal",
+    version: "0.1.0",
+    nabi_version: "0.2.17",
+    toolchain: "0.2",
+    description: "Exact decimal numbers of any size for money, prices and database numerics: named rounding, kept trailing zeros, exact literals, sharing without a lost cent",
+    license: "MIT OR Apache-2.0",
+    repository: "https://github.com/nabi-lang/decimal",
+    keywords: ["decimal", "money", "numeric", "rounding", "arithmetic"],
+    categories: ["mathematics", "data-structures"],
+    deps: {
+        "json": Dep::version("^0.2", optional: true),
+    },
+    features: {
+        "default": [],
+        "json": ["dep:json"],
+    },
+}
