@@ -60,15 +60,15 @@ assert(f"{share} {whole ?? dec"0"}" == "33.33 1.25");
 one, but for a precision in a format (`{x:.2}`), which rounds half to
 even as it does for an `f64`.
 
-| `Rounding` | 2.5 | -2.5 | 2.4 | -2.4 | |
-|---|---|---|---|---|---|
-| `HalfEven` | 2 | -2 | 2 | -2 | the nearest, a tie to the even digit (banker's rounding) |
-| `HalfUp` | 3 | -3 | 2 | -2 | the nearest, a tie away from zero |
-| `HalfDown` | 2 | -2 | 2 | -2 | the nearest, a tie toward zero |
-| `Up` | 3 | -3 | 3 | -3 | away from zero |
-| `Down` | 2 | -2 | 2 | -2 | toward zero |
-| `Ceil` | 3 | -2 | 3 | -2 | toward positive infinity |
-| `Floor` | 2 | -3 | 2 | -3 | toward negative infinity |
+| `Rounding` | 2.5 | -2.5 | 2.4 | -2.4 |                                                          |
+| ---------- | --- | ---- | --- | ---- | -------------------------------------------------------- |
+| `HalfEven` | 2   | -2   | 2   | -2   | the nearest, a tie to the even digit (banker's rounding) |
+| `HalfUp`   | 3   | -3   | 2   | -2   | the nearest, a tie away from zero                        |
+| `HalfDown` | 2   | -2   | 2   | -2   | the nearest, a tie toward zero                           |
+| `Up`       | 3   | -3   | 3   | -3   | away from zero                                           |
+| `Down`     | 2   | -2   | 2   | -2   | toward zero                                              |
+| `Ceil`     | 3   | -2   | 3   | -2   | toward positive infinity                                 |
+| `Floor`    | 2   | -3   | 2   | -3   | toward negative infinity                                 |
 
 ```nabi
 use decimal::Rounding;
@@ -132,14 +132,14 @@ Nanoseconds an operation, `nabi bench`, one Apple M-series core. About 15
 of them in the first four rows are the bench's own call and loop; prices
 summed in a plain loop take 2 each.
 
-| Operation | prices (8 digits) | 40 digits |
-|---|---|---|
-| `+` | 21 | 71 |
-| `*` | 26 | 74 |
-| `div`, 6 and 20 places | 53 | 245 |
-| `round` | 30 | 125 |
-| `parse` | 28 | 181 |
-| `to_str` | 31 | 188 |
+| Operation              | prices (8 digits) | 40 digits |
+| ---------------------- | ----------------- | --------- |
+| `+`                    | 21                | 71        |
+| `*`                    | 26                | 74        |
+| `div`, 6 and 20 places | 53                | 245       |
+| `round`                | 30                | 125       |
+| `parse`                | 28                | 181       |
+| `to_str`               | 31                | 188       |
 
 ## Docs
 
